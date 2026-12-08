@@ -1,0 +1,192 @@
+name: Release Extension
+
+# Kernels bundled into the platform VSIXes come from the ggsql-jupyter PyPI
+# release pinned by KERNEL_VERSION, so an extension release can only ship a
+# kernel that has already been published to PyPI — release the main ggsql repo
+# first, then tag this one.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      kernel_version:
+        description: ggsql-jupyter kernel version to bundle
+        required: true
+
+env:
+  KERNEL_VERSION: ${{ inputs.kernel_version || '0.6.0' }}
+
+jobs:
+  build-vsix:
+    name: Build VSIX (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # win32-arm64 is deliberately absent: no runner builds that kernel yet.
+        # "universal" carries no kernel and is what users on any other platform
+        # install, alongside the kernel from a native installer.
+        target:
+          - darwin-arm64
+          - darwin-x64
+          - linux-arm64
+          - linux-x64
+          - win32-x64
+          - universal
+        include:
+          # pip --platform tags of the ggsql-jupyter wheels on PyPI. Check them
+          # against the files published for KERNEL_VERSION before tagging.
+          - target: darwin-arm64
+            wheel-platform: macosx_11_0_arm64
+          - target: darwin-x64
+            wheel-platform: macosx_10_12_x86_64
+          - target: linux-arm64
+            wheel-platform: manylinux_2_28_aarch64
+          - target: linux-x64
+            wheel-platform: manylinux_2_28_x86_64
+          - target: win32-x64
+            wheel-platform: win_amd64
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python
+        if: matrix.target != 'universal'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install vsce
+        run: npm install -g @vscode/vsce
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download ggsql-jupyter kernel wheel (${{ matrix.target }})
+        if: matrix.target != 'universal'
+        env:
+          WHEEL_PLATFORM: ${{ matrix.wheel-platform }}
+        run: |
+          pip download "ggsql-jupyter==${KERNEL_VERSION}" --no-deps \
+            --only-binary :all: --platform "$WHEEL_PLATFORM" \
+            -d wheelhouse
+
+      - name: Extract and stage the kernel (${{ matrix.target }})
+        if: matrix.target != 'universal'
+        run: |
+          mkdir -p bundled/bin
+          unzip -o wheelhouse/*.whl -d wheelhouse/extracted
+          KERNEL="$(find wheelhouse/extracted -name 'ggsql-jupyter*' -type f | head -n1)"
+          test -n "$KERNEL"
+          cp "$KERNEL" bundled/bin/
+          chmod +x bundled/bin/*
+          ls -l bundled/bin
+
+      - name: Package VSIX
+        id: package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          VSIX="ggsql-${VERSION}-${TARGET}.vsix"
+          if [ "$TARGET" = universal ]; then
+            vsce package --out "$VSIX"
+          else
+            # --target writes TargetPlatform into the vsixmanifest, which is
+            # what Open VSX records and what Positron's bootstrap asks for by
+            # name.
+            vsce package --target "$TARGET" --out "$VSIX"
+          fi
+          echo "vsix=$VSIX" >> "$GITHUB_OUTPUT"
+
+      - name: Check the VSIX contents
+        env:
+          TARGET: ${{ matrix.target }}
+          VSIX: ${{ steps.package.outputs.vsix }}
+        run: |
+          unzip -l "$VSIX"
+          unzip -p "$VSIX" extension.vsixmanifest \
+            | grep -o 'TargetPlatform="[^"]*"' || echo 'no TargetPlatform: universal'
+          if [ "$TARGET" = universal ]; then
+            if unzip -l "$VSIX" | grep -q 'extension/bundled/'; then
+              echo "::error::the universal VSIX must not carry a kernel"
+              exit 1
+            fi
+          elif ! unzip -l "$VSIX" | grep -q 'extension/bundled/bin/ggsql-jupyter'; then
+            echo "::error::the $TARGET VSIX is missing its bundled kernel"
+            exit 1
+          fi
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: ggsql-vsix-${{ matrix.target }}
+          path: ${{ steps.package.outputs.vsix }}
+          retention-days: 30
+
+  publish-openvsx:
+    name: Publish VSIX (${{ matrix.target }})
+    # Separate from build-vsix so that a registry failure neither blocks the
+    # GitHub release nor forces the VSIXes to be rebuilt on a retry.
+    needs: [build-vsix]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - darwin-arm64
+          - darwin-x64
+          - linux-arm64
+          - linux-x64
+          - win32-x64
+          - universal
+
+    steps:
+      - name: Download VSIX
+        uses: actions/download-artifact@v4
+        with:
+          name: ggsql-vsix-${{ matrix.target }}
+          path: vsix
+
+      - name: Locate the VSIX
+        id: vsix
+        run: echo "path=$(ls vsix/*.vsix)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to Open VSX Registry
+        uses: HaaLeo/publish-vscode-extension@v2
+        with:
+          pat: ${{ secrets.OPEN_VSX_TOKEN }}
+          skipDuplicate: true
+          extensionFile: ${{ steps.vsix.outputs.path }}
+
+  create-release:
+    name: Create GitHub Release
+    needs: [build-vsix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    if: startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create release and upload VSIXes
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/ggsql-vsix-*/*.vsix

@@ -1,0 +1,145 @@
+name: Test Extension
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # The ggsql-jupyter kernel version the integration suite runs against. The
+  # kernel is downloaded as a PyPI wheel; bump this when the extension needs a
+  # newer kernel, after checking the results API is still compatible.
+  KERNEL_VERSION: "0.6.0"
+
+jobs:
+  # Runs the suite against stock VS Code, on all three platforms the extension
+  # ships a bundled kernel for.
+  test-extension:
+    runs-on: ${{ matrix.os }}
+    name: Test (VS Code, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        # bash on every runner, so the npm scripts and their globs behave
+        # identically rather than going through PowerShell on Windows.
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install XVFB
+        # The extension tests drive a real VS Code instance, which needs a
+        # display. The grammar tests do not, but run under the same command.
+        if: runner.os == 'Linux'
+        run: sudo apt-get -y update && sudo apt-get -y install xvfb
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        # Nothing platform-specific to check, so once is enough.
+        if: runner.os == 'Linux'
+        run: npm run lint
+
+      - name: Run tests
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm test
+
+      - name: Run tests
+        if: runner.os != 'Linux'
+        run: npm test
+
+      # Packaging invariants the release workflow depends on. That workflow only
+      # runs on a tag, so on its own a broken .vscodeignore would not surface
+      # until release time.
+      #
+      # This runs *after* the tests, deliberately: by now .vscode-test/ holds a
+      # downloaded VS Code, which is the state that catches an ignore rule
+      # letting a test cache into the package. A fresh checkout cannot.
+      - name: Package VSIX
+        if: runner.os == 'Linux'
+        run: npx --yes @vscode/vsce package --out ggsql-universal.vsix
+
+      - name: Check the VSIX contents
+        if: runner.os == 'Linux'
+        run: |
+          unzip -l ggsql-universal.vsix
+          # No kernel was staged, so this is the universal build.
+          for unwanted in 'extension/bundled/' '\.vscode-test' '\.positron-test' '\.d\.ts$'; do
+            if unzip -l ggsql-universal.vsix | grep -q "$unwanted"; then
+              echo "::error::$unwanted must not be in the VSIX"
+              exit 1
+            fi
+          done
+          for required in extension/out/extension.js extension/syntaxes/ggsql.tmLanguage.json extension/resources/ggsql-icon.svg; do
+            if ! unzip -l ggsql-universal.vsix | grep -q "$required"; then
+              echo "::error::$required is missing from the VSIX"
+              exit 1
+            fi
+          done
+
+  # Check the bundled binary actually starts.
+  test-integration:
+    runs-on: ubuntu-latest
+    name: Integration (Positron + bundled kernel)
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install XVFB
+        run: sudo apt-get -y update && sudo apt-get -y install xvfb
+
+      # The kernel ships as a maturin wheel on PyPI; the wheel carries the
+      # ggsql-jupyter binary under its .data scripts directory. The platform
+      # tags must match the wheels published for KERNEL_VERSION.
+      - name: Download the ggsql-jupyter kernel wheel
+        run: |
+          pip download "ggsql-jupyter==${KERNEL_VERSION}" --no-deps \
+            --only-binary :all: --platform manylinux_2_28_x86_64 \
+            -d wheelhouse
+          ls wheelhouse
+
+      - name: Stage the kernel where the VSIX would carry it
+        run: |
+          mkdir -p bundled/bin
+          unzip -o wheelhouse/*.whl -d wheelhouse/extracted
+          KERNEL="$(find wheelhouse/extracted -name ggsql-jupyter -type f | head -n1)"
+          test -n "$KERNEL"
+          cp "$KERNEL" bundled/bin/
+          chmod +x bundled/bin/ggsql-jupyter
+          bundled/bin/ggsql-jupyter --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Downloads Positron, which is deliberately not cached: the daily channel
+      # moves most days.
+      - name: Run integration tests
+        run: xvfb-run -a npm run test:integration

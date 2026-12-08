@@ -190,7 +190,6 @@ The one case that interrupts the user is the dead end: nothing runnable anywhere
 ## Build & package
 
 ```sh
-cd ggsql-vscode
 npm install                # one-time
 npm run check-types        # tsc --noEmit
 npm run package            # esbuild → out/extension.js (production)
@@ -200,12 +199,13 @@ code --install-extension ggsql-<version>.vsix
 
 A local `vsce package` produces the kernel-less VSIX, since `bundled/` only exists in a release build.
 
-**Release builds** live in this repo's own release workflow. Before the extension moved out of the [main ggsql repo](https://github.com/posit-dev/ggsql), they were part of its `release-packages.yml`: Its `build-vsix` job runs a matrix of six — the five platform targets plus `universal` — downloading the `ggsql-jupyter-<target>` artifact each platform job uploaded between signing and installer packaging, restoring the executable bit, and running `vsce package --target <target>`. `publish-openvsx` then publishes the packaged file to Open VSX.
+**Release builds** live in [`.github/workflows/release.yaml`](.github/workflows/release.yaml). Its `build-vsix` job runs a matrix of six — the five platform targets plus `universal` — and each platform leg downloads the `ggsql-jupyter` wheel for its target from PyPI (`pip download --platform <wheel tag>`), extracts the binary from the wheel's `.data/scripts/` directory, and runs `vsce package --target <target>`. `publish-openvsx` then publishes the packaged file to Open VSX, and `create-release` attaches all six VSIXes to the GitHub release.
 
-Four things about that arrangement are deliberate:
+The kernel version is pinned by the workflow's `KERNEL_VERSION`, not built from source. That makes the tag ordering matter: a release of this repo can only bundle a kernel that is already on PyPI, so the [main ggsql repo](https://github.com/posit-dev/ggsql) releases first, then this one. The matrix's `wheel-platform` tags (`manylinux_2_28_x86_64`, `macosx_11_0_arm64`, …) must match the wheels actually published for that version — check the PyPI files page when bumping `KERNEL_VERSION`.
 
-- **The VSIX build cannot live in its own workflow.** Actions artifacts are scoped to a single workflow run, and two workflows triggered by the same tag run in parallel, so a separate workflow could not download the kernels. Building in the same run also means the kernel and the extension always come from one commit.
-- **The executable bit has to be restored after download.** Artifact upload and download drop it. It does survive `vsce package` into the VSIX itself, so restoring it once in CI is enough; `ensureExecutable()` in `manager.ts` is belt-and-braces for an install that loses it.
+Three things about that arrangement are deliberate:
+
+- **The executable bit is set explicitly after extraction.** The wheel's zip does carry it, but nothing guarantees every tool in the chain preserves it. It does survive `vsce package` into the VSIX itself, so setting it once in CI is enough; `ensureExecutable()` in `manager.ts` is belt-and-braces for an install that loses it.
 - **The published artefact is the packaged `.vsix`, with no `target` passed to the publish action.** Open VSX reads the platform from the `TargetPlatform` attribute that `vsce package --target` writes into `extension.vsixmanifest`, and defaults to `universal` when it is absent; `ovsx` discards a target option when handed an already-packaged vsix.
 - **`win32-arm64` is not built.** No runner produces that kernel yet. Positron's bootstrap appends `?targetPlatform=<target>` and gets an HTTP 403 rather than the universal build for a target that was never published, so the universal VSIX is not a fallback for it — see posit-dev/positron#14954.
 
@@ -216,7 +216,6 @@ For an interactive session, press <kbd>F5</kbd> ("Run Extension") in Positron. T
 ## Testing
 
 ```sh
-cd ggsql-vscode
 npm test                  # grammar scopes, then the VS Code suites
 npm run test:grammar      # TextMate scopes only; no Electron, fast
 npm run test:extension
@@ -233,14 +232,18 @@ Add new tests as `src/test/<name>.test.ts`; no config change is needed. `.vscode
 
 ### The Positron integration suite
 
-`src/test/integration/` is the only place a kernel is actually launched. The unit suites cover discovery precedence and metadata, and `build-vsix` proves the binary is inside the VSIX; neither can tell whether it *starts*, which is the failure the bundling work exists to fix. `npm run test:integration` builds nothing itself — stage a kernel first:
+`src/test/integration/` is the only place a kernel is actually launched. The unit suites cover discovery precedence and metadata, and `build-vsix` proves the binary is inside the VSIX; neither can tell whether it *starts*, which is the failure the bundling work exists to fix. `npm run test:integration` builds nothing itself — stage a kernel first, either from PyPI like CI does:
 
 ```sh
-# In a checkout of https://github.com/posit-dev/ggsql:
-cargo build --release --bin ggsql-jupyter
-# Then copy the binary here:
-mkdir -p bundled/bin && cp <ggsql checkout>/target/release/ggsql-jupyter bundled/bin/
+pip download ggsql-jupyter==0.6.0 --no-deps --only-binary :all: \
+  --platform macosx_11_0_arm64 -d /tmp/ggsql-wheel   # your platform's tag
+unzip -o /tmp/ggsql-wheel/*.whl -d /tmp/ggsql-wheel/extracted
+mkdir -p bundled/bin
+cp /tmp/ggsql-wheel/extracted/*.data/scripts/ggsql-jupyter bundled/bin/
+chmod +x bundled/bin/ggsql-jupyter
 ```
+
+or from a checkout of the [main ggsql repo](https://github.com/posit-dev/ggsql) when you need an unreleased kernel: `cargo build --release --bin ggsql-jupyter` there, then copy `target/release/ggsql-jupyter` into `bundled/bin/`.
 
 `src/test/runIntegration.ts` then downloads Positron via [`@posit-dev/positron-test-electron`](https://github.com/posit-dev/positron-test-electron) and runs the suite in its extension host. Three details are load bearing:
 
@@ -254,11 +257,7 @@ The download is cached in `.positron-test/`, gitignored like `.vscode-test/`. It
 
 Positron is re-downloaded every run, which is not what the job costs: on `ubuntu-latest`, downloading it and running the suite together take about 75s. Caching `.positron-test/` would add an entry of roughly a gigabyte per Positron version, and `channel: 'daily'` mints a new version most days, which is how a cache becomes the problem instead of the fix.
 
-The kernel build is the expensive step — around 16 min cold against under 3 warm — and **the job gets it warm without owning a cache, by restoring `publish.yaml`'s.** That workflow runs on every PR as well, and builds this very binary with `cargo build --release --package ggsql-jupyter` on the same 1.86 toolchain and lockfile, so `shared-key: ${{ runner.os }}-publish` is an exact key match (`full match: true` in the log, restored in ~11s). `save-if: false` is the whole point: this job only ever reads, so it adds nothing to a 10 GB repo-wide limit that other workflows have already mostly spent — `build.yaml`'s cargo cache alone is over 5 GB.
-
-`rust-cache` prunes the workspace's own crates and keeps dependencies, so what comes back is the expensive part (duckdb, arrow, parquet) and only the final link is left to do.
-
-What that couples to is publish.yaml's `shared-key` and its toolchain. Rename either and this job silently goes cold, as it would if the entry were evicted — slower, never broken. The real fix would be to stop building the kernel twice per PR, but the two live in separate workflows and Actions artifacts are run-scoped, so nothing can pass between them; see this repo's test workflow.
+The kernel is a `pip download` away — the job installs no Rust toolchain and builds nothing from source. What that couples to is the workflow's `KERNEL_VERSION` pin and the set of wheels on PyPI: the integration suite always tests the extension against a released kernel, never an unreleased one. Testing against a kernel built from a ggsql main-branch commit is a local-only flow (stage it into `bundled/bin/` by hand, as above).
 
 The assertions worth keeping: a runtime with `runtimeId` `ggsql-bundled` whose path is under `bundled/bin/`, its name matching `ggsql <version>` — the only check that the version really comes back from the binary — and `executeCode` returning a result against a session started from that id, which covers spawn, handshake and execution in one call. The suite starts the runtime by id rather than by language, because every ggsql install on the machine is registered and a developer running this locally has their own.
 
