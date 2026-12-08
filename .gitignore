@@ -1,0 +1,10 @@
+node_modules/
+out
+out-test
+.vscode-test/
+.positron-test/
+bundled
+*.vsix
+
+# Generated at package time by scripts/sync-skill.js (fetched from posit-dev/skills)
+skills/ggsql/SKILL.md
