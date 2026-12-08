@@ -2,7 +2,7 @@
 
 TypeScript extension that adds ggsql language support to VS Code and Positron: syntax highlighting, code-cell execution, connection management, and (in Positron) a registered language runtime that drives the `ggsql-jupyter` kernel.
 
-Not a Cargo workspace member — this is a standalone npm project. End-user docs live in [`README.md`](README.md). Tooling overview for users: [`/doc/get_started/tooling.qmd`](../doc/get_started/tooling.qmd). This file describes the *implementation*.
+Not a Cargo workspace member — this is a standalone npm project. End-user docs live in [`README.md`](README.md). Tooling overview for users: <https://ggsql.org/get_started/tooling/>. This file describes the *implementation*.
 
 ## Layout
 
@@ -40,9 +40,9 @@ ggsql-vscode/
 
 ## File extensions and language ID
 
-`package.json` registers `id: ggsql` for `.gsql`, `.ggsql`, and `.ggsql.sql`. **Order matters:** the first entry is the primary extension, and it is what the workbench suggests when saving an untitled ggsql document (`textFileService.suggestFilename` uses `extensions.at(0)`). `.gsql` is first to match the documented extension in [`/doc/get_started/tooling/positron-vscode.qmd`](../doc/get_started/tooling/positron-vscode.qmd).
+`package.json` registers `id: ggsql` for `.gsql`, `.ggsql`, and `.ggsql.sql`. **Order matters:** the first entry is the primary extension, and it is what the workbench suggests when saving an untitled ggsql document (`textFileService.suggestFilename` uses `extensions.at(0)`). `.gsql` is first to match the documented extension in the [user docs](https://ggsql.org/get_started/tooling/positron-vscode.html).
 
-The TextMate grammar at `syntaxes/ggsql.tmLanguage.json` provides tokenization. Tree-sitter highlights — used by editors that prefer the grammar package directly — live in [`/tree-sitter-ggsql/queries/highlights.scm`](../tree-sitter-ggsql/queries/highlights.scm).
+The TextMate grammar at `syntaxes/ggsql.tmLanguage.json` provides tokenization. Tree-sitter highlights — used by editors that prefer the grammar package directly — live in [`tree-sitter-ggsql/queries/highlights.scm`](https://github.com/posit-dev/ggsql/blob/main/tree-sitter-ggsql/queries/highlights.scm) in the main ggsql repo.
 
 ## Commands and keybindings
 
@@ -84,7 +84,7 @@ Three constraints worth knowing before editing the notice:
 The `ggsql.enableSqlFiles` description uses `markdownDescription` rather than `description`, which matters for two reasons: only the markdown path runs `fixSettingLinks`, and only it renders links at all. It uses both link forms available there:
 
 - `` `#files.associations#` `` renders as a link to that setting. The backticks (or single quotes) are required; a bare `#files.associations#` is left as literal text.
-- A plain markdown link to [`/doc/get_started/tooling/positron-vscode.qmd`](../doc/get_started/tooling/positron-vscode.qmd), whose `## Using ggsql with .sql files` heading carries an explicit `{#sql-files}` anchor so the URL survives a rewording. Keep the anchor if you edit that heading.
+- A plain markdown link to <https://ggsql.org/get_started/tooling/positron-vscode.html#sql-files>, whose source heading (`## Using ggsql with .sql files` in the ggsql repo's `doc/get_started/tooling/positron-vscode.qmd`) carries an explicit `{#sql-files}` anchor so the URL survives a rewording. Flag it there if that heading changes.
 
 ## Positron integration
 
@@ -105,7 +105,7 @@ Both live in `manager.ts`, as does one piece of user configuration: **`ggsql.con
 
 The same goes for **`GGSQL_KEEP_RESULTS`**, which `keepResultsEnv` sets for a console session when this Positron has extension-hosted Data Explorer backends: the kernel keeps query results only when asked, so a session whose results nothing can open holds none. With it goes **`GGSQL_RESULTS_MAX_BYTES`** from the `ggsql.resultsMemory` setting, through `resultsMemoryEnv`, which leaves out anything the kernel's byte-count parser would refuse.
 
-The kernel side of the contract — why the comm alone creates the pane entry, and why an output bundle alongside it would show the plot twice — is in [`/ggsql-jupyter/AGENTS.md`](../ggsql-jupyter/AGENTS.md).
+The kernel side of the contract — why the comm alone creates the pane entry, and why an output bundle alongside it would show the plot twice — is in [`ggsql-jupyter/AGENTS.md`](https://github.com/posit-dev/ggsql/blob/main/ggsql-jupyter/AGENTS.md) in the main ggsql repo.
 
 **Sessions are wrapped to link console results to the Data Explorer** — see [Console results in the Data Explorer](#console-results-in-the-data-explorer) below.
 
@@ -127,7 +127,7 @@ Anything that does *not* need the runtime (`ggsql.createNewFile`, `ggsql.resetSq
 
 ### Console results in the Data Explorer
 
-A console query result opens in Positron's Data Explorer, served by a backend that lives in this extension rather than in the kernel. The kernel exposes a frontend-neutral **results API** — `result_open`, `result_set_filters`, `result_set_sort`, `result_page`, `result_profile`, `result_export`, `result_sql`, `result_close`, reached through `session.callMethod` — and the extension translates Positron's Data Explorer protocol to it. The kernel side, including what each method takes and returns, is in [`/ggsql-jupyter/AGENTS.md`](../ggsql-jupyter/AGENTS.md) and `ggsql-jupyter/src/results/methods.rs`.
+A console query result opens in Positron's Data Explorer, served by a backend that lives in this extension rather than in the kernel. The kernel exposes a frontend-neutral **results API** — `result_open`, `result_set_filters`, `result_set_sort`, `result_page`, `result_profile`, `result_export`, `result_sql`, `result_close`, reached through `session.callMethod` — and the extension translates Positron's Data Explorer protocol to it. The kernel side, including what each method takes and returns, is in [`ggsql-jupyter/AGENTS.md`](https://github.com/posit-dev/ggsql/blob/main/ggsql-jupyter/AGENTS.md) and `ggsql-jupyter/src/results/methods.rs` in the main ggsql repo.
 
 **The backend** (`src/dataExplorer/`) registers with `positron.dataExplorer.registerRpcHandler('ggsql', …)` from `extension.ts`, before the runtime manager, which is handed it as `resultExplorer`. `package.json` carries the `onPositronDataExplorerBackend:ggsql` activation event, which Positron fires before routing a request to a provider that has not registered yet — for example a Data Explorer restored by a window reload.
 
@@ -200,7 +200,7 @@ code --install-extension ggsql-<version>.vsix
 
 A local `vsce package` produces the kernel-less VSIX, since `bundled/` only exists in a release build.
 
-**Release builds** live in [`/.github/workflows/release-packages.yml`](../.github/workflows/release-packages.yml), not in a workflow of their own. Its `build-vsix` job runs a matrix of six — the five platform targets plus `universal` — downloading the `ggsql-jupyter-<target>` artifact each platform job uploaded between signing and installer packaging, restoring the executable bit, and running `vsce package --target <target>`. `publish-openvsx` then publishes the packaged file to Open VSX.
+**Release builds** live in this repo's own release workflow. Before the extension moved out of the [main ggsql repo](https://github.com/posit-dev/ggsql), they were part of its `release-packages.yml`: Its `build-vsix` job runs a matrix of six — the five platform targets plus `universal` — downloading the `ggsql-jupyter-<target>` artifact each platform job uploaded between signing and installer packaging, restoring the executable bit, and running `vsce package --target <target>`. `publish-openvsx` then publishes the packaged file to Open VSX.
 
 Four things about that arrangement are deliberate:
 
@@ -211,7 +211,7 @@ Four things about that arrangement are deliberate:
 
 Watch mode for development: `npm run watch` (runs esbuild + tsc in parallel).
 
-For an interactive session, open the **repo root** in Positron and press <kbd>F5</kbd> ("Run Extension"). [`/.vscode/launch.json`](../.vscode/launch.json) runs the `build-ggsql-vscode` task, which is `npm run watch` in this folder, then opens an Extension Development Host with `--extensionDevelopmentPath`, so the extension loads from source with no VSIX. Launch from Positron rather than VS Code, or the dev host has no Positron API and the runtime manager never registers. The watcher rebuilds `out/extension.js` on save, but the host does not hot-reload: run _Developer: Reload Window_ in the Extension Development Host to pick up a change.
+For an interactive session, press <kbd>F5</kbd> ("Run Extension") in Positron. The launch configuration runs `npm run watch`, then opens an Extension Development Host with `--extensionDevelopmentPath`, so the extension loads from source with no VSIX. Launch from Positron rather than VS Code, or the dev host has no Positron API and the runtime manager never registers. The watcher rebuilds `out/extension.js` on save, but the host does not hot-reload: run _Developer: Reload Window_ in the Extension Development Host to pick up a change.
 
 ## Testing
 
@@ -236,8 +236,10 @@ Add new tests as `src/test/<name>.test.ts`; no config change is needed. `.vscode
 `src/test/integration/` is the only place a kernel is actually launched. The unit suites cover discovery precedence and metadata, and `build-vsix` proves the binary is inside the VSIX; neither can tell whether it *starts*, which is the failure the bundling work exists to fix. `npm run test:integration` builds nothing itself — stage a kernel first:
 
 ```sh
+# In a checkout of https://github.com/posit-dev/ggsql:
 cargo build --release --bin ggsql-jupyter
-mkdir -p ggsql-vscode/bundled/bin && cp target/release/ggsql-jupyter ggsql-vscode/bundled/bin/
+# Then copy the binary here:
+mkdir -p bundled/bin && cp <ggsql checkout>/target/release/ggsql-jupyter bundled/bin/
 ```
 
 `src/test/runIntegration.ts` then downloads Positron via [`@posit-dev/positron-test-electron`](https://github.com/posit-dev/positron-test-electron) and runs the suite in its extension host. Three details are load bearing:
@@ -256,7 +258,7 @@ The kernel build is the expensive step — around 16 min cold against under 3 wa
 
 `rust-cache` prunes the workspace's own crates and keeps dependencies, so what comes back is the expensive part (duckdb, arrow, parquet) and only the final link is left to do.
 
-What that couples to is publish.yaml's `shared-key` and its toolchain. Rename either and this job silently goes cold, as it would if the entry were evicted — slower, never broken. The real fix would be to stop building the kernel twice per PR, but the two live in separate workflows and Actions artifacts are run-scoped, so nothing can pass between them; see [`/.github/workflows/test-extension.yaml`](../.github/workflows/test-extension.yaml).
+What that couples to is publish.yaml's `shared-key` and its toolchain. Rename either and this job silently goes cold, as it would if the entry were evicted — slower, never broken. The real fix would be to stop building the kernel twice per PR, but the two live in separate workflows and Actions artifacts are run-scoped, so nothing can pass between them; see this repo's test workflow.
 
 The assertions worth keeping: a runtime with `runtimeId` `ggsql-bundled` whose path is under `bundled/bin/`, its name matching `ggsql <version>` — the only check that the version really comes back from the binary — and `executeCode` returning a result against a session started from that id, which covers spawn, handshake and execution in one call. The suite starts the runtime by id rather than by language, because every ggsql install on the machine is registered and a developer running this locally has their own.
 
@@ -281,7 +283,7 @@ Assertion lines are stripped before tokenization, so they never tokenize as ggsq
 
 ## See also
 
-- [`/AGENTS.md`](../AGENTS.md) — workspace overview.
-- [`/ggsql-jupyter/AGENTS.md`](../ggsql-jupyter/AGENTS.md) — the kernel this extension drives.
-- [`/tree-sitter-ggsql/AGENTS.md`](../tree-sitter-ggsql/AGENTS.md) — grammar that powers more advanced editor highlighting.
-- [`/doc/get_started/tooling.qmd`](../doc/get_started/tooling.qmd) — user-facing tooling docs.
+- [posit-dev/ggsql](https://github.com/posit-dev/ggsql) — the main repo: parser, CLI, and the kernel this extension drives.
+- [`ggsql-jupyter/AGENTS.md`](https://github.com/posit-dev/ggsql/blob/main/ggsql-jupyter/AGENTS.md) — the kernel this extension drives.
+- [`tree-sitter-ggsql/AGENTS.md`](https://github.com/posit-dev/ggsql/blob/main/tree-sitter-ggsql/AGENTS.md) — grammar that powers more advanced editor highlighting.
+- <https://ggsql.org/get_started/tooling/> — user-facing tooling docs.
